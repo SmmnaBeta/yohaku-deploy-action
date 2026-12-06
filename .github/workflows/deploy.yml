@@ -117,6 +117,25 @@ jobs:
       # here — this is the deploy-action repo, lockfile lives upstream).
       - name: Install dependencies
         run: pnpm install --no-frozen-lockfile
+      - name: Restore missing Yohaku footer translations
+        run: |
+          python3 - <<'PY'
+          import json
+          import subprocess
+          from pathlib import Path
+
+          previous = "4695fd989bcf5c5ff0914cf5728de2249451ce6f"
+          keys = ("yohaku_footer_line", "yohaku_footer_sponsor")
+          for locale in ("zh", "zh-TW", "en", "ja", "ko"):
+              path = Path(f"apps/web/src/messages/{locale}/common.json")
+              messages = json.loads(path.read_text())
+              missing = [key for key in keys if key not in messages]
+              if missing:
+                  original = json.loads(subprocess.check_output(["git", "show", f"{previous}:{path}"]))
+                  messages.update({key: original[key] for key in missing})
+                  path.write_text(json.dumps(messages, ensure_ascii=False, indent=2) + "\n")
+          PY
+
       - name: Build project
         env:
           BASE_URL: ${{ secrets.BASE_URL }}
