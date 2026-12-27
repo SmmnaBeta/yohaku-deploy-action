@@ -8,11 +8,12 @@ module.exports = {
       instances: 1,
       autorestart: true,
       watch: false,
-      max_memory_restart: '350M',
+      max_memory_restart: '900M',
       env: {
         NODE_ENV: 'production',
         HOSTNAME: '0.0.0.0',
         PORT: process.env.PORT || 2323,
+        API_URL: 'http://127.0.0.1:2333/api/v3',
       },
       log_date_format: 'YYYY-MM-DD HH:mm:ss',
       merge_logs: true,
