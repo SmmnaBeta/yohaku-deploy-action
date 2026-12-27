@@ -192,7 +192,7 @@ jobs:
       - name: Prepare standalone PM2 config
         run: cp pm2/ecosystem.config.js ecosystem.config.js
 
-      - name: Transfer release artifact and PM2 config via rsync
+      - name: Transfer release artifact and PM2 config via parallel rsync
         env:
           SSH_HOST: ${{ secrets.HOST }}
           SSH_USER: ${{ secrets.USER }}
@@ -213,25 +213,56 @@ jobs:
             SSH_CMD="sshpass -e ssh ${SSH_OPTS}"
           fi
 
-          $SSH_CMD "${SSH_USER}@${SSH_HOST}" "rm -rf /tmp/yohaku && mkdir -p /tmp/yohaku"
+          # Prepare remote dirs & upload small PM2 config first
+          $SSH_CMD "${SSH_USER}@${SSH_HOST}" "rm -rf /tmp/yohaku && mkdir -p /tmp/yohaku/chunks"
+          rsync -av --timeout=60 -e "$SSH_CMD" ecosystem.config.js "${SSH_USER}@${SSH_HOST}:/tmp/yohaku/"
 
-          for attempt in 1 2 3; do
-            echo "Transfer attempt ${attempt}/3..."
-            if rsync -av --partial --inplace --timeout=120 --compress-level=0 -e "$SSH_CMD" \
-              ecosystem.config.js release.zip "${SSH_USER}@${SSH_HOST}:/tmp/yohaku/"; then
-              echo "Transfer succeeded on attempt ${attempt}."
-              break
-            fi
-            if [ "$attempt" -eq 3 ]; then
-              echo "Transfer failed after 3 attempts."
-              rm -f /tmp/deploy_key
-              exit 1
-            fi
-            echo "Transfer interrupted, retrying in 5s..."
-            sleep 5
+          # Split release.zip into 8 chunks and transfer in parallel to overcome single-stream cross-border throttling
+          rm -rf /tmp/release_chunks && mkdir -p /tmp/release_chunks
+          expected_sha=$(sha256sum release.zip | awk '{print $1}')
+          split -n 8 -d -a 2 release.zip /tmp/release_chunks/part_
+          ls -lh /tmp/release_chunks/
+
+          upload_chunk() {
+            local file="$1"
+            local idx="$2"
+            sleep "$((idx))"
+            for attempt in 1 2 3 4; do
+              if rsync -a --partial --inplace --timeout=120 --compress-level=0 -e "$SSH_CMD" \
+                "$file" "${SSH_USER}@${SSH_HOST}:/tmp/yohaku/chunks/"; then
+                echo "Uploaded $(basename "$file") (attempt ${attempt})"
+                return 0
+              fi
+              echo "Retry $(basename "$file") attempt ${attempt} failed, waiting 5s..."
+              sleep 5
+            done
+            echo "FAILED to upload $(basename "$file")"
+            return 1
+          }
+
+          pids=()
+          idx=0
+          for f in /tmp/release_chunks/part_*; do
+            upload_chunk "$f" "$idx" &
+            pids+=($!)
+            idx=$((idx + 1))
           done
 
-          rm -f /tmp/deploy_key
+          failed=0
+          for pid in "${pids[@]}"; do
+            if ! wait "$pid"; then
+              failed=1
+            fi
+          done
+
+          if [ "$failed" -ne 0 ]; then
+            rm -rf /tmp/deploy_key /tmp/release_chunks
+            exit 1
+          fi
+
+          # Reassemble & verify SHA-256 on target server
+          $SSH_CMD "${SSH_USER}@${SSH_HOST}" "cat /tmp/yohaku/chunks/part_* > /tmp/yohaku/release.zip && rm -rf /tmp/yohaku/chunks && echo '${expected_sha}  /tmp/yohaku/release.zip' | sha256sum -c -"
+          rm -rf /tmp/deploy_key /tmp/release_chunks
 
       - name: Exec deploy script with SSH
         uses: appleboy/ssh-action@v1.2.5
